@@ -1,0 +1,62 @@
+name: pr-local
+
+on:
+  push:
+    branches: ["ci/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PR_BASE: af2388363c27cb93e58a3ee642f809e3cf7a34b5
+  TEST_TARGETS: tests/diffusion/models/sensenova_u1/test_sensenova_u1_rope_dtype.py
+  PYTEST_K: rope
+
+jobs:
+  pre-commit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Install pre-commit
+        run: python -m pip install pre-commit==4.0.1
+      - name: Run pre-commit on the PR range (excluding this workflow commit)
+        run: pre-commit run --show-diff-on-failure --from-ref "$PR_BASE" --to-ref HEAD~1
+
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      VLLM_OMNI_TARGET_DEVICE: cpu
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - name: Install vLLM (CPU torch) and project dependencies
+        run: |
+          uv venv --python 3.12
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          uv pip install "vllm==0.36.0" --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
+          uv pip install -r requirements/cpu.txt --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu
+          uv pip install -e . --no-deps
+          uv pip install pytest==9.1.0 pytest-asyncio==1.4.0 pytest-mock==3.14.0 pytest-shard==0.1.2 pytest-xdist==3.8.0 httpx
+      - name: Sanity check imports
+        run: |
+          "$PWD/.venv/bin/python" -c "import torch, vllm; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'vllm', vllm.__version__)"
+      - name: Run tests
+        run: |
+          "$PWD/.venv/bin/python" -m pytest $TEST_TARGETS -m "core_model and cpu" -k "$PYTEST_K" -p no:cacheprovider -v --maxfail=5
+      - name: Run the whole target file (informational)
+        continue-on-error: true
+        run: |
+          "$PWD/.venv/bin/python" -m pytest $TEST_TARGETS -m "core_model and cpu" -p no:cacheprovider -q --maxfail=20
